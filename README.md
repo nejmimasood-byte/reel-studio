@@ -1,1 +1,15 @@
-# reel-studio
+# Reel Studio
+
+Add captions to a trimmed 9:16 video, right on your phone. Everything runs on your device; videos are never uploaded.
+
+**Version 1:** on-device speech to captions (English; Malayalam/mixed speech translated to English), edit words and timing,
+one caption style (white bold word, tap words to make them yellow italic serif), export an MP4 with sound and save to Photos.
+
+## Run / host
+Plain static files, no build step. Host with GitHub Pages (Settings → Pages → deploy from a branch → `/ (root)`).
+Locally: `python3 -m http.server 8000` then open http://localhost:8000. Add `?mock=1` to the address to try the editor and export with fake captions (no model needed).
+
+## Notes
+- Speech model: Whisper (small = "Accurate", base = "Faster") via transformers.js, downloaded once from huggingface.co, then cached.
+- `vendor/` holds transformers.js and the ONNX Runtime WebAssembly files (Apache-2.0), so the app does not depend on a CDN.
+- Export records the preview in real time with `MediaRecorder` (Safari produces MP4). Saving to Photos uses the iOS Share sheet.

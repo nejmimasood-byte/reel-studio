@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Reel Studio</title>
+<meta name="theme-color" content="#111114">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Reel Studio">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header id="top">
+  <h1>Reel Studio</h1>
+  <div class="top-actions">
+    <button id="btnLog" class="ghost small" type="button" aria-label="Help info">?</button>
+    <button id="btnExport" class="btn primary small" type="button" hidden>Export →</button>
+    <button id="btnHome" class="ghost small" type="button" hidden>Start over</button>
+  </div>
+</header>
+
+<main>
+  <!-- STEP 1: pick -->
+  <section id="s-pick" class="screen">
+    <div id="crashNote" class="note warn" hidden></div>
+
+    <h2><span class="num">1</span> Choose your video</h2>
+    <p class="hint">Pick a video that is already trimmed and tall (9:16). It stays on your phone. Nothing is uploaded.</p>
+    <label class="btn primary big" for="file">Choose video</label>
+    <input id="file" type="file" accept="video/*" class="visually-hidden">
+    <div id="fileInfo" class="card" hidden></div>
+    <div id="fileWarn" class="note warn" hidden></div>
+
+    <h2><span class="num">2</span> What language do you speak?</h2>
+    <p class="hint">Captions are always written in English.</p>
+    <div class="choices" id="modeChoices">
+      <label class="choice"><input type="radio" name="mode" value="en" checked>
+        <span><b>English</b><small>Best accuracy. Words appear one at a time.</small></span></label>
+      <label class="choice"><input type="radio" name="mode" value="ml">
+        <span><b>Malayalam</b><small>Captions are turned into English. Rough draft, you will fix it.</small></span></label>
+      <label class="choice"><input type="radio" name="mode" value="mix">
+        <span><b>Mix of English and Malayalam</b><small>Let the app guess. Rough draft, you will fix it.</small></span></label>
+    </div>
+
+    <h2><span class="num">3</span> Quality</h2>
+    <div class="choices" id="qualChoices">
+      <label class="choice"><input type="radio" name="quality" value="accurate" checked>
+        <span><b>Accurate</b><small>Best words. Bigger download the first time. Uses more memory.</small></span></label>
+      <label class="choice"><input type="radio" name="quality" value="fast">
+        <span><b>Faster</b><small>Smaller and quicker. Pick this if Safari closes or reloads by itself.</small></span></label>
+    </div>
+    <details class="adv">
+      <summary>More options</summary>
+      <label class="check"><input type="checkbox" id="safeMode"> Safe mode: do not use the phone's graphics chip (slower, but fewer crashes)</label>
+    </details>
+
+    <h2><span class="num">4</span> Make the captions</h2>
+    <button id="btnMake" class="btn primary big" type="button" disabled>Make captions</button>
+    <p class="hint" id="makeHint">Choose a video first.</p>
+  </section>
+
+  <!-- WORKING -->
+  <section id="s-work" class="screen" hidden>
+    <h2>Making captions…</h2>
+    <div class="note">Keep this page open and keep your screen on. Do not switch to another app.</div>
+    <ol class="steps" id="workSteps">
+      <li id="w-audio"><span class="dot"></span><div><b>Reading the sound</b><div class="sub"></div></div></li>
+      <li id="w-model"><span class="dot"></span><div><b>Getting the speech model</b><div class="sub"></div><div class="bar"><i></i></div></div></li>
+      <li id="w-listen"><span class="dot"></span><div><b>Listening to your video</b><div class="sub"></div><div class="bar"><i></i></div></div></li>
+    </ol>
+    <p class="hint" id="workInfo"></p>
+    <button id="btnCancelWork" class="btn" type="button">Stop</button>
+  </section>
+
+  <!-- EDIT -->
+  <section id="s-edit" class="screen edit" hidden>
+    <div class="edit-grid">
+      <div class="stage-col">
+        <div class="stage"><canvas id="preview"></canvas></div>
+        <div class="transport">
+          <button id="btnPlay" class="btn small" type="button">▶ Play</button>
+          <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Move through the video">
+          <span id="timeLabel">0:00</span>
+        </div>
+      </div>
+      <div class="list-col">
+        <div class="toolbar">
+          <button id="btnUndo" class="btn small" type="button" disabled>↩ Undo</button>
+          <div class="grouper" title="How many words show at once">
+            <button id="btnFewer" class="btn small" type="button" aria-label="Fewer words at a time">−</button>
+            <span><b id="nWords">1</b> word<span id="nWordsS"></span> at a time</span>
+            <button id="btnMore" class="btn small" type="button" aria-label="More words at a time">+</button>
+          </div>
+        </div>
+        <div id="editNote" class="note" hidden></div>
+        <ul id="list" class="list"></ul>
+        <p id="emptyNote" class="hint" hidden>No captions yet. Tap “+ Add caption”.</p>
+        <button id="btnAddFirst" class="btn small" type="button">+ Add caption</button>
+      </div>
+    </div>
+    <div id="sheet" class="sheet" hidden>
+      <div class="sheet-text" id="sheetText"></div>
+      <div class="row">
+        <button id="btnEditText" class="btn" type="button">✎ Edit text</button>
+        <button id="btnYellow" class="btn yellow" type="button">Yellow style</button>
+      </div>
+      <div class="timing">
+        <div class="trow"><span class="tl">Starts at</span>
+          <button class="btn small" data-t="start" data-d="-1" type="button" aria-label="Start earlier">−</button>
+          <output id="vStart">0.00</output>
+          <button class="btn small" data-t="start" data-d="1" type="button" aria-label="Start later">+</button></div>
+        <div class="trow"><span class="tl">Ends at</span>
+          <button class="btn small" data-t="end" data-d="-1" type="button" aria-label="End earlier">−</button>
+          <output id="vEnd">0.00</output>
+          <button class="btn small" data-t="end" data-d="1" type="button" aria-label="End later">+</button></div>
+        <div class="trow"><span class="tl">Step</span>
+          <div class="seg" id="stepSeg">
+            <button type="button" data-s="0.05">0.05s</button>
+            <button type="button" data-s="0.1" class="on">0.1s</button>
+            <button type="button" data-s="0.5">0.5s</button>
+          </div></div>
+      </div>
+      <div class="row">
+        <button id="btnPlayCap" class="btn small" type="button">▶ Play</button>
+        <button id="btnAddAfter" class="btn small" type="button">+ Add</button>
+        <button id="btnDelete" class="btn small danger" type="button">Delete</button>
+        <button id="btnCloseSheet" class="btn small" type="button">Done</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- EXPORT -->
+  <section id="s-export" class="screen" hidden>
+    <h2 id="exTitle">Export your video</h2>
+    <div class="export-stage"><canvas id="exCanvas"></canvas></div>
+    <div id="exInfo" class="note"></div>
+    <div class="bar big" id="exBarWrap" hidden><i id="exBar"></i></div>
+    <p class="hint" id="exStatus"></p>
+    <div id="exResult" hidden>
+      <video id="exVideo" controls playsinline></video>
+      <button id="btnSave" class="btn primary big" type="button">Save to Photos</button>
+      <p class="hint">On the sheet that opens, tap <b>Save Video</b>.</p>
+      <a id="btnDownload" class="btn" download="reel.mp4">Download the file instead</a>
+    </div>
+    <div class="row">
+      <button id="btnStartExport" class="btn primary big" type="button">Start export</button>
+      <button id="btnCancelExport" class="btn" type="button" hidden>Stop</button>
+      <button id="btnBackEdit" class="btn" type="button">← Back to captions</button>
+    </div>
+  </section>
+</main>
+
+<div id="modal-root"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<video id="vid" playsinline preload="auto"></video>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
