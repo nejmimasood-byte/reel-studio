@@ -461,7 +461,7 @@ function phase(p) {
   runInfo.phase = p; runInfo.log = LOG.slice(-15);
   try { localStorage.setItem(RUN_KEY, JSON.stringify(runInfo)); } catch { /* ok */ }
 }
-function endRun() { runInfo = null; try { endRun(); } catch { /* ok */ } }
+function endRun() { runInfo = null; try { localStorage.removeItem(RUN_KEY); } catch { /* ok */ } }
 document.addEventListener('visibilitychange', () => {
   if (runInfo && document.hidden) { runInfo.hidden = true; phase('page went to the background'); }
 });
