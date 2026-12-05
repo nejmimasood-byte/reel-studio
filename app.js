@@ -1,5 +1,6 @@
 // Reel Studio v1 - everything runs on your device.
-const APP_VERSION = '1.0.0';
+import { TEMPLATES, PALETTES, RULES, tplById, paletteById, defaultStyle, loadTemplateFonts, isAccent, drawCaption } from './style.js';
+const APP_VERSION = '1.1.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MOCK = new URLSearchParams(location.search).has('mock'); // test mode: fake captions, no model
@@ -38,7 +39,7 @@ function closeModal() { $('#modal-root').replaceChildren(); }
 function modal(content, cls = '') {
   const root = $('#modal-root');
   const box = el('div', { class: 'modal ' + cls, role: 'dialog', 'aria-modal': 'true' }, content);
-  const back = el('div', { class: 'modal-back' }, box);
+  const back = el('div', { class: 'modal-back' + (cls.includes('light') ? ' light' : '') }, box);
   back.addEventListener('click', (e) => { if (e.target === back && !cls.includes('err')) closeModal(); });
   root.replaceChildren(back);
   return box;
@@ -149,6 +150,7 @@ const state = {
   audioBuffer: null, audio16k: null,
   captions: [], nWords: 1, selectedId: null, step: 0.1,
   history: [], worker: null, exporting: null, playUntil: null,
+  style: defaultStyle(),
 };
 let nextId = 1;
 const vid = $('#vid');
@@ -196,7 +198,7 @@ function chunksToFlat(chunks) {
     let t = s;
     for (const w of ws) {
       const d = (e - s) * (w.length + 1) / total;
-      flat.push({ t: w, start: t, end: t + d, hl: false });
+      flat.push({ t: w, start: t, end: t + d, hl: null });
       t += d;
     }
   }
@@ -220,7 +222,7 @@ function groupFlat(flat, n) {
   let cur = [];
   const flush = () => {
     if (!cur.length) return;
-    caps.push(newCap(cur[0].start, cur[cur.length - 1].end, cur.map((w) => ({ t: w.t, hl: !!w.hl }))));
+    caps.push(newCap(cur[0].start, cur[cur.length - 1].end, cur.map((w) => ({ t: w.t, hl: w.hl === undefined ? null : w.hl }))));
     cur = [];
   };
   for (let i = 0; i < flat.length; i++) {
@@ -258,7 +260,7 @@ function wordsLookReliable(chunks) {
 }
 
 /* undo + save */
-function snapshot() { return JSON.stringify({ captions: state.captions, nWords: state.nWords }); }
+function snapshot() { return JSON.stringify({ captions: state.captions, nWords: state.nWords, style: state.style }); }
 function commit() {
   state.history.push(snapshot());
   if (state.history.length > 40) state.history.shift();
@@ -269,7 +271,7 @@ $('#btnUndo').addEventListener('click', () => {
   const s = state.history.pop();
   if (!s) return;
   const o = JSON.parse(s);
-  state.captions = o.captions; state.nWords = o.nWords;
+  state.captions = o.captions; state.nWords = o.nWords; if (o.style) { state.style = o.style; applyStyleVars(); saveStyle(); }
   if (!state.captions.find((c) => c.id === state.selectedId)) state.selectedId = null;
   $('#btnUndo').disabled = state.history.length === 0;
   updateGrouper(); afterChange(); drawNow();
@@ -282,62 +284,34 @@ function persist() {
 }
 
 /* ---------------------------------------------------------------- drawing (preview + export share this) */
-// Brand fonts (files in /fonts). White = Playfair Display Bold, yellow = Playfair Display Bold Italic.
-const FONT_BOLD = (s) => `700 ${s}px "Playfair Display", Georgia, serif`;
-const FONT_FANCY = (s) => `italic 700 ${s}px "Playfair Display", Georgia, serif`;
-async function loadFonts() {
-  try {
-    await Promise.all([document.fonts.load('700 40px "Playfair Display"'), document.fonts.load('italic 700 40px "Playfair Display"'), document.fonts.load('700 40px "Caveat"')]);
-    log('fonts ready');
-  } catch (e) { log('fonts failed: ' + e.message); }
+// Fonts for each template live in /fonts. They are loaded when a template is chosen.
+function styleNow() {
+  const s = state.style;
+  return { tplId: s.tplId, main: s.main, accent: s.accent, rule: s.rule, shadow: s.shadow, pos: s.pos };
 }
-loadFonts();
+async function useFonts() {
+  try { await loadTemplateFonts(tplById(state.style.tplId)); log('fonts ready: ' + state.style.tplId); }
+  catch (e) { log('fonts failed: ' + e.message); }
+}
+function saveStyle() { try { localStorage.setItem('reel:style', JSON.stringify(state.style)); } catch { /* ok */ } }
+function loadStyle() {
+  try { const s = JSON.parse(localStorage.getItem('reel:style') || 'null'); if (s && s.tplId) state.style = { ...defaultStyle(), ...s }; } catch { /* ok */ }
+  applyStyleVars();
+}
+// Lets the caption list and buttons use the same colours and second font as the video.
+function applyStyleVars() {
+  const t = tplById(state.style.tplId);
+  const r = document.documentElement.style;
+  r.setProperty('--cap-main', state.style.main);
+  r.setProperty('--cap-accent', state.style.accent);
+  r.setProperty('--cap-main-font', `"${t.main.family}", system-ui, sans-serif`);
+  r.setProperty('--cap-accent-font', `"${t.accent.family}", cursive`);
+  r.setProperty('--cap-main-weight', t.main.weight);
+  r.setProperty('--cap-accent-weight', t.accent.weight);
+}
+function capIndex(c) { return state.captions.indexOf(c); }
+function accentOf(c, wi) { return isAccent(c, wi, capIndex(c), state.style.rule); }
 
-function drawCaption(ctx, w, h, cap) {
-  const n = cap.words.length;
-  if (!n) return;
-  const maxW = w * 0.9;
-  let size = w * (n === 1 ? 0.15 : n === 2 ? 0.12 : 0.095);
-  const layout = (sz) => {
-    const items = cap.words.map((wd, i) => {
-      let txt = wd.t;
-      if (i === n - 1) txt = txt.replace(/[.,;:]+$/, '');
-      ctx.font = wd.hl ? FONT_FANCY(sz) : FONT_BOLD(sz);
-      return { txt, hl: wd.hl, w: ctx.measureText(txt).width };
-    });
-    ctx.font = FONT_BOLD(sz);
-    const space = ctx.measureText(' ').width;
-    const lines = [];
-    let cur = { items: [], w: 0 };
-    for (const it of items) {
-      if (cur.items.length && cur.w + space + it.w > maxW) { lines.push(cur); cur = { items: [it], w: it.w }; }
-      else { cur.w = cur.items.length ? cur.w + space + it.w : it.w; cur.items.push(it); }
-    }
-    lines.push(cur);
-    return { lines, space };
-  };
-  let L = layout(size);
-  while (L.lines.some((l) => l.w > maxW) && size > 12) { size *= 0.92; L = layout(size); }
-  const lineH = size * 1.18;
-  let y = h / 2 - (L.lines.length * lineH) / 2 + lineH / 2;
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'left';
-  ctx.lineJoin = 'round';
-  ctx.miterLimit = 2;
-  for (const line of L.lines) {
-    let x = w / 2 - line.w / 2;
-    for (const it of line.items) {
-      ctx.font = it.hl ? FONT_FANCY(size) : FONT_BOLD(size);
-      ctx.lineWidth = size * 0.17;
-      ctx.strokeStyle = 'rgba(0,0,0,.9)';
-      ctx.strokeText(it.txt, x, y);
-      ctx.fillStyle = it.hl ? '#FFD60A' : '#FFFFFF';
-      ctx.fillText(it.txt, x, y);
-      x += it.w + L.space;
-    }
-    y += lineH;
-  }
-}
 function activeCaption(t) {
   let found = null;
   for (const c of state.captions) if (c.start <= t && t < c.end) found = c;
@@ -348,7 +322,7 @@ function drawFrame(ctx, w, h, t) {
   ctx.fillRect(0, 0, w, h);
   if (vid.readyState >= 2) { try { ctx.drawImage(vid, 0, 0, w, h); } catch { /* frame not ready */ } }
   const c = activeCaption(t);
-  if (c) drawCaption(ctx, w, h, c);
+  if (c) drawCaption(ctx, w, h, c, capIndex(c), styleNow());
   return c;
 }
 function drawNow() { if (state.vw) drawFrame(pctx, preview.width, preview.height, vid.currentTime); }
@@ -358,6 +332,7 @@ function previewLoop() {
   if (state.screen === 'edit') {
     const t = vid.currentTime;
     const c = drawFrame(pctx, preview.width, preview.height, t);
+    drawGuides(pctx, preview.width, preview.height);
     const id = c ? c.id : null;
     if (id !== lastActive) { lastActive = id; markNow(id); }
     if (!vid.paused && state.playUntil != null && t >= state.playUntil) { vid.pause(); state.playUntil = null; }
@@ -418,7 +393,7 @@ async function openVideo(f) {
       el('p', {}, 'You already made captions for this video. Use them?'),
       el('div', { class: 'row' },
         el('button', { class: 'btn', type: 'button', onclick: closeModal }, 'No, start fresh'),
-        el('button', { class: 'btn primary', type: 'button', onclick: () => { closeModal(); state.captions = saved.captions; state.nWords = saved.nWords || 1; nextId = Math.max(nextId, ...state.captions.map((c) => c.id + 1)); openEditor(); } }, 'Yes, use them')),
+        el('button', { class: 'btn primary', type: 'button', onclick: () => { closeModal(); state.captions = saved.captions; state.captions.forEach((c) => c.words.forEach((w) => { if (w.hl === false) w.hl = null; })); state.nWords = saved.nWords || 1; nextId = Math.max(nextId, ...state.captions.map((c) => c.id + 1)); openEditor(); } }, 'Yes, use them')),
     ]);
   }
 }
@@ -623,25 +598,28 @@ function openEditor() {
   updateGrouper(); renderList(); renderSheet();
   vid.muted = false;
   vid.currentTime = 0.01;
+  useFonts().then(drawNow);
   setTimeout(drawNow, 150);
+  if (state.captions.length && !localStorage.getItem('reel:styled')) setTimeout(() => openStylePanel(), 400);
 }
 function updateGrouper() {
   $('#nWords').textContent = String(state.nWords);
   $('#nWordsS').textContent = state.nWords === 1 ? '' : 's';
   $('#btnFewer').disabled = state.nWords <= 1;
   $('#btnMore').disabled = state.nWords >= 6;
+  $$('.nwVal').forEach((x) => (x.textContent = String(state.nWords)));
 }
-function regroup(delta) {
-  const n = Math.min(6, Math.max(1, state.nWords + delta));
+function setWords(n, quiet) {
+  n = Math.min(6, Math.max(1, n));
   if (n === state.nWords) return;
-  commit();
+  if (!quiet) commit();
   const flat = capsToFlat([...state.captions].sort((a, b) => a.start - b.start));
   state.nWords = n;
   state.captions = groupFlat(flat, n);
   state.selectedId = null;
   updateGrouper(); afterChange(); drawNow();
-  toast('Now ' + n + ' word' + (n === 1 ? '' : 's') + ' at a time');
 }
+function regroup(delta) { setWords(state.nWords + delta); toast('Now ' + state.nWords + ' word' + (state.nWords === 1 ? '' : 's') + ' at a time'); }
 $('#btnFewer').addEventListener('click', () => regroup(-1));
 $('#btnMore').addEventListener('click', () => regroup(1));
 
@@ -649,7 +627,7 @@ function wordsEl(c) {
   const f = document.createDocumentFragment();
   c.words.forEach((w, i) => {
     if (i) f.append(' ');
-    f.append(w.hl ? el('span', { class: 'y' }, w.t) : w.t);
+    f.append(accentOf(c, i) ? el('span', { class: 'y' }, w.t) : w.t);
   });
   return f;
 }
@@ -718,7 +696,7 @@ $('#btnEditText').addEventListener('click', () => {
     const old = c.words;
     c.words = ws.map((t, i) => ({
       t,
-      hl: old.length === ws.length ? old[i].hl : !!(old.find((o) => o.t.toLowerCase() === t.toLowerCase()) || {}).hl,
+      hl: old.length === ws.length ? old[i].hl : null,
     }));
     closeModal(); afterChange(); drawNow();
   };
@@ -733,22 +711,22 @@ $('#btnEditText').addEventListener('click', () => {
   setTimeout(() => { input.focus(); input.select(); }, 60);
 });
 
-// yellow style
+// second font (auto by default; tap to force on or off)
 $('#btnYellow').addEventListener('click', () => {
   const c = selCap(); if (!c) return;
-  if (c.words.length === 1) { commit(); c.words[0].hl = !c.words[0].hl; afterChange(); drawNow(); return; }
+  if (c.words.length === 1) { commit(); c.words[0].hl = !accentOf(c, 0); afterChange(); drawNow(); return; }
   const chips = el('div', { class: 'chips' });
   const draw = () => chips.replaceChildren(...c.words.map((w, i) => el('button', {
-    class: 'chip' + (w.hl ? ' y' : ''), type: 'button',
-    onclick: () => { w.hl = !w.hl; draw(); drawNow(); },
+    class: 'chip' + (accentOf(c, i) ? ' y' : ''), type: 'button',
+    onclick: () => { w.hl = !accentOf(c, i); draw(); drawNow(); },
   }, w.t)));
   commit(); draw();
   modal([
-    el('h3', {}, 'Tap the words to make yellow'),
+    el('h3', {}, 'Tap a word to switch its font'),
+    el('p', { class: 'hint' }, 'Words in the second font are shown with colour.'),
     chips,
     el('div', { class: 'row' },
-      el('button', { class: 'btn', type: 'button', onclick: () => { c.words.forEach((w) => (w.hl = false)); draw(); drawNow(); } }, 'None'),
-      el('button', { class: 'btn', type: 'button', onclick: () => { c.words.forEach((w) => (w.hl = true)); draw(); drawNow(); } }, 'All'),
+      el('button', { class: 'btn', type: 'button', onclick: () => { c.words.forEach((w) => (w.hl = null)); draw(); drawNow(); } }, 'Auto'),
       el('button', { class: 'btn primary', type: 'button', onclick: () => { closeModal(); afterChange(); drawNow(); } }, 'Done')),
   ]);
 });
@@ -764,7 +742,7 @@ $('#btnDelete').addEventListener('click', () => {
 function addCaption(after) {
   commit();
   const start = after ? Math.min(after.end, Math.max(0, state.duration - 0.6)) : Math.min(vid.currentTime, Math.max(0, state.duration - 0.6));
-  const c = newCap(r2(start), r2(Math.min(state.duration, start + 0.6)), [{ t: 'word', hl: false }]);
+  const c = newCap(r2(start), r2(Math.min(state.duration, start + 0.6)), [{ t: 'word', hl: null }]);
   state.captions.push(c);
   sortCaps(); renderList(); select(c.id); persist();
   $('#btnEditText').click();
@@ -788,6 +766,131 @@ $('#btnPlay').addEventListener('click', () => {
   else vid.pause();
 });
 vid.addEventListener('seeked', () => { if (state.screen === 'edit') drawNow(); });
+
+/* ---------------------------------------------------------------- style panel (templates, colours, position) */
+function setStyle(patch, quiet) {
+  if (!quiet) commit();
+  Object.assign(state.style, patch);
+  applyStyleVars(); saveStyle(); renderList(); renderSheet(); drawNow();
+}
+async function applyTemplate(t) {
+  commit();
+  const p = paletteById(t.palette);
+  Object.assign(state.style, { tplId: t.id, paletteId: p.id, main: p.main, accent: p.accent, rule: t.rule });
+  state.captions.forEach((c) => c.words.forEach((w) => { w.hl = null; }));
+  applyStyleVars(); saveStyle();
+  setWords(t.words, true);
+  renderList(); renderSheet(); persist();
+  await useFonts(); drawNow();
+  openStylePanel(true);
+}
+
+function openStylePanel(keep) {
+  const S = state.style;
+  const prev = $('#modal-root .modal');
+  const keepTop = keep && prev ? prev.scrollTop : 0;
+  const keepLeft = keep && prev && $('.tpls', prev) ? $('.tpls', prev).scrollLeft : 0;
+  const box = modal([], 'light');
+  const body = [];
+  body.push(el('div', { class: 'ph' }, el('h3', {}, 'Style'), el('button', { class: 'btn small primary', type: 'button', onclick: closeModal }, 'Done')));
+
+  body.push(el('div', { class: 'sec' }, '1 · Pick a template (one tap changes the whole video)'));
+  const row = el('div', { class: 'tpls' });
+  TEMPLATES.forEach((t) => row.append(el('button', {
+    class: 'tpl' + (t.id === S.tplId ? ' on' : ''), type: 'button', onclick: () => applyTemplate(t),
+  },
+  el('div', { class: 'tsample' },
+    el('span', { style: `font-family:"${t.main.family}";font-weight:${t.main.weight};font-size:${22 * t.main.scale}px;color:${S.main}` }, t.main.upper ? t.sample[0].toUpperCase() : t.sample[0]),
+    ' ',
+    el('span', { style: `font-family:"${t.accent.family}";font-weight:${t.accent.weight};font-size:${22 * t.accent.scale}px;color:${S.accent}` }, t.sample[1])),
+  el('div', { class: 'tname' }, t.name))));
+  body.push(row);
+
+  body.push(el('div', { class: 'sec' }, '2 · Colours'));
+  const pal = el('div', { class: 'pals' });
+  PALETTES.forEach((p) => pal.append(el('button', {
+    class: 'pal' + (p.id === S.paletteId ? ' on' : ''), type: 'button', 'aria-label': p.name,
+    onclick: () => { setStyle({ paletteId: p.id, main: p.main, accent: p.accent }); openStylePanel(true); },
+  }, el('i', { style: `background:${p.main}` }), el('i', { style: `background:${p.accent}` }), el('small', {}, p.name))));
+  body.push(pal);
+  const mainIn = el('input', { type: 'color', value: S.main, 'aria-label': 'Main colour' });
+  const accIn = el('input', { type: 'color', value: S.accent, 'aria-label': 'Second font colour' });
+  mainIn.addEventListener('input', () => setStyle({ paletteId: 'custom', main: mainIn.value }, true));
+  accIn.addEventListener('input', () => setStyle({ paletteId: 'custom', accent: accIn.value }, true));
+  mainIn.addEventListener('change', () => { commit(); });
+  body.push(el('div', { class: 'custom' }, el('span', {}, 'Your own colours:'), el('label', {}, 'Main ', mainIn), el('label', {}, 'Second font ', accIn)));
+
+  body.push(el('div', { class: 'sec' }, '3 · Words on screen at a time'));
+  body.push(el('div', { class: 'stepper' },
+    el('button', { class: 'btn', type: 'button', onclick: () => { regroup(-1); } }, '−'),
+    el('b', {}, el('span', { class: 'nwVal' }, String(state.nWords)), ' at a time'),
+    el('button', { class: 'btn', type: 'button', onclick: () => { regroup(1); } }, '+')));
+
+  body.push(el('div', { class: 'sec' }, '4 · Which words use the second font'));
+  const seg = el('div', { class: 'seg wrap' });
+  RULES.forEach((r) => seg.append(el('button', { type: 'button', class: r.id === S.rule ? 'on' : '', onclick: () => {
+    setStyle({ rule: r.id }); state.captions.forEach((c) => c.words.forEach((w) => { w.hl = null; })); persist(); openStylePanel(true);
+  } }, r.name)));
+  body.push(seg);
+
+  body.push(el('div', { class: 'sec' }, '5 · Where the caption goes'));
+  body.push(el('p', { class: 'hint' }, 'Drag the caption on the video with your finger.'));
+  const dseg = el('div', { class: 'seg' },
+    el('button', { type: 'button', class: S.dragAll ? 'on' : '', onclick: () => { setStyle({ dragAll: true }, true); openStylePanel(true); } }, 'Move all captions'),
+    el('button', { type: 'button', class: !S.dragAll ? 'on' : '', onclick: () => { setStyle({ dragAll: false }, true); openStylePanel(true); } }, 'Move just this one'));
+  body.push(dseg);
+  const quick = (label, y) => el('button', { class: 'btn small', type: 'button', onclick: () => {
+    commit(); state.captions.forEach((c) => delete c.pos); setStyle({ pos: { x: 0.5, y } }, true); persist();
+  } }, label);
+  body.push(el('div', { class: 'row' }, quick('Top', 0.2), quick('Middle', 0.5), quick('Lower', 0.72), quick('Bottom', 0.85)));
+  body.push(el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: S.shadow ? true : false, onchange: (e) => setStyle({ shadow: e.target.checked }) }), 'Soft shadow (helps reading on bright videos)'));
+
+  box.replaceChildren(...body);
+  box.scrollTop = keepTop; row.scrollLeft = keepLeft;
+  localStorage.setItem('reel:styled', '1');
+}
+$('#btnStyle').addEventListener('click', () => openStylePanel());
+
+// Dragging the caption on the preview
+const drag = { on: false, moved: false, dx: 0, dy: 0, target: null, guideX: false, guideY: false };
+function dragTarget() {
+  if (state.style.dragAll) return { get: () => state.style.pos, set: (p) => { state.style.pos = p; } };
+  const c = activeCaption(vid.currentTime) || selCap();
+  if (!c) return null;
+  return { get: () => c.pos || state.style.pos, set: (p) => { c.pos = p; } };
+}
+preview.addEventListener('pointerdown', (e) => {
+  const t = dragTarget();
+  if (!t) { toast('Tap a caption in the list first'); return; }
+  const r = preview.getBoundingClientRect();
+  const p = t.get();
+  drag.on = true; drag.moved = false; drag.target = t;
+  drag.dx = (e.clientX - r.left) / r.width - p.x; drag.dy = (e.clientY - r.top) / r.height - p.y;
+  preview.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+preview.addEventListener('pointermove', (e) => {
+  if (!drag.on) return;
+  const r = preview.getBoundingClientRect();
+  let x = (e.clientX - r.left) / r.width - drag.dx, y = (e.clientY - r.top) / r.height - drag.dy;
+  x = Math.min(0.97, Math.max(0.03, x)); y = Math.min(0.97, Math.max(0.03, y));
+  drag.guideX = Math.abs(x - 0.5) < 0.03; drag.guideY = Math.abs(y - 0.5) < 0.03;
+  if (drag.guideX) x = 0.5;
+  if (drag.guideY) y = 0.5;
+  if (!drag.moved) { commit(); drag.moved = true; }
+  drag.target.set({ x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 });
+  drawNow();
+});
+const endDrag = () => { if (!drag.on) return; drag.on = false; drag.guideX = drag.guideY = false; if (drag.moved) { saveStyle(); persist(); } drawNow(); };
+preview.addEventListener('pointerup', endDrag);
+preview.addEventListener('pointercancel', endDrag);
+function drawGuides(ctx, w, h) {
+  if (!drag.on) return;
+  ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 2; ctx.setLineDash([10, 8]);
+  if (drag.guideX) { ctx.beginPath(); ctx.moveTo(w / 2, 0); ctx.lineTo(w / 2, h); ctx.stroke(); }
+  if (drag.guideY) { ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke(); }
+  ctx.restore();
+}
 
 /* ---------------------------------------------------------------- export */
 function pickMime() {
@@ -831,7 +934,7 @@ function endExportUi() {
 async function runExport(ctx) {
   if (typeof MediaRecorder === 'undefined') throw new Error('This browser has no video recorder (MediaRecorder).');
   const my = ++exportToken;
-  await loadFonts();
+  await useFonts();
   await keepAwake();
   $('#btnStartExport').hidden = true; $('#btnCancelExport').hidden = false; $('#btnBackEdit').hidden = true;
   $('#exResult').hidden = true; $('#exBarWrap').hidden = false; $('#exBar').style.width = '0%';
@@ -974,6 +1077,8 @@ function checkCrash() {
 }
 
 loadSettings();
+loadStyle();
+useFonts();
 checkCrash();
 show('pick');
 log('app ready v' + APP_VERSION);
