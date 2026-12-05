@@ -125,7 +125,8 @@ window.addEventListener('error', (e) => {
 window.addEventListener('unhandledrejection', (e) => showError(e.reason || new Error('Unknown error'), 'app'));
 
 $('#btnLog').addEventListener('click', () => {
-  const details = deviceInfo() + '\n\nRecent steps:\n' + LOG.slice(-25).join('\n');
+  let details = deviceInfo() + '\n\nRecent steps:\n' + LOG.slice(-25).join('\n');
+  if (state.prevRun) details += '\n\nLAST RUN THAT CLOSED BY ITSELF:\n' + JSON.stringify({ ...state.prevRun, log: undefined }) + '\n' + (state.prevRun.log || []).join('\n');
   modal([
     el('h3', {}, 'Help info'),
     el('p', { class: 'hint' }, 'If something is not working, take a screenshot of this box and send it to me.'),
@@ -453,6 +454,17 @@ async function ensureAudio() {
 
 /* ---------------------------------------------------------------- make captions */
 const RUN_KEY = 'reel:running';
+let runInfo = null;
+function phase(p) {
+  log('phase: ' + p);
+  if (!runInfo) return;
+  runInfo.phase = p; runInfo.log = LOG.slice(-15);
+  try { localStorage.setItem(RUN_KEY, JSON.stringify(runInfo)); } catch { /* ok */ }
+}
+function endRun() { runInfo = null; try { endRun(); } catch { /* ok */ } }
+document.addEventListener('visibilitychange', () => {
+  if (runInfo && document.hidden) { runInfo.hidden = true; phase('page went to the background'); }
+});
 function stepState(id, cls, sub, pct) {
   const li = $('#' + id);
   li.className = cls;
@@ -462,7 +474,7 @@ function stepState(id, cls, sub, pct) {
 }
 
 $('#btnMake').addEventListener('click', makeCaptions);
-$('#btnCancelWork').addEventListener('click', () => { stopWorker(); localStorage.removeItem(RUN_KEY); show('pick'); log('work stopped by user'); });
+$('#btnCancelWork').addEventListener('click', () => { stopWorker(); endRun(); show('pick'); log('work stopped by user'); });
 function stopWorker() { if (state.worker) { state.worker.terminate(); state.worker = null; } if (state.mockTimer) clearInterval(state.mockTimer); releaseWake(); }
 
 async function makeCaptions() {
@@ -478,14 +490,19 @@ async function makeCaptions() {
   }, 1000);
   state.engineNote = '';
   try {
+    runInfo = { quality: settings.quality, safe: settings.safe, mode: settings.mode, mb: Math.round(state.file.size / 1048576), sec: Math.round(state.duration), hidden: false, at: Date.now() };
+    state.dlLogged = false;
+    phase('reading the sound of the video');
     stepState('w-audio', 'active', 'Working…');
     try { await ensureAudio(); } catch (e) { showError(e, 'sound'); show('pick'); return; }
     stepState('w-audio', 'done', 'Done');
+    state.audioBuffer = null; // free memory; export reads it again if needed
     stepState('w-model', 'active', 'Starting…', 0);
 
-    localStorage.setItem(RUN_KEY, JSON.stringify({ quality: settings.quality, at: Date.now() }));
+    runInfo = { quality: settings.quality, safe: settings.safe, mode: settings.mode, mb: Math.round(state.file.size / 1048576), sec: Math.round(state.duration), hidden: false, at: Date.now() };
+    phase('starting the speech engine');
     const res = await runTranscribe();
-    localStorage.removeItem(RUN_KEY);
+    endRun();
     log('transcribed: ' + res.chunks.length + ' chunks via ' + res.engine + ' / ' + res.model);
 
     const wantWords = settings.mode === 'en' && res.wordMode !== false;
@@ -503,7 +520,7 @@ async function makeCaptions() {
     state.editNote = note;
     openEditor();
   } catch (err) {
-    localStorage.removeItem(RUN_KEY);
+    endRun();
     stopWorker();
     showError(err, 'captions');
     show('pick');
@@ -536,21 +553,22 @@ function runTranscribe() {
       const m = e.data;
       switch (m.type) {
         case 'status':
-          if (m.phase === 'download' || m.phase === 'library') stepState('w-model', 'active', m.text);
+          if (m.phase === 'download' || m.phase === 'library') { stepState('w-model', 'active', m.text); phase(m.text); }
           break;
         case 'download': {
           const pct = m.total ? m.loaded / m.total : 0;
+          if (!state.dlLogged) { state.dlLogged = true; phase('downloading the speech model'); }
           stepState('w-model', 'active', 'Downloading: ' + MB(m.loaded) + ' of ' + MB(m.total) + ' MB (first time only)', pct);
           break;
         }
         case 'engine':
-          log('engine ' + m.engine + ' model ' + m.model);
+          phase('model ready: ' + m.engine + ' / ' + m.model);
           state.engineNote = m.engine === 'webgpu' ? 'Fast engine (graphics chip)' : 'Compatible engine (slower)';
           stepState('w-model', 'done', 'Ready (' + m.model.split('/')[1] + ')', 1);
           stepState('w-listen', 'active', 'Starting…', 0);
           break;
         case 'part':
-          lastPart = m.index;
+          lastPart = m.index; phase('listening, part ' + m.index + ' of ' + m.total);
           stepState('w-listen', 'active', 'Part ' + m.index + ' of ' + m.total, (m.index - 1) / m.total);
           break;
         case 'partDone':
@@ -934,17 +952,25 @@ function checkCrash() {
   let r = null;
   try { r = JSON.parse(localStorage.getItem(RUN_KEY) || 'null'); } catch { /* ok */ }
   if (!r) return;
-  localStorage.removeItem(RUN_KEY);
+  try { localStorage.removeItem(RUN_KEY); } catch { /* ok */ }
+  state.prevRun = r;
   const n = $('#crashNote');
   n.hidden = false;
-  if (r.quality === 'accurate') {
+  const where = r.phase ? ' It stopped at: “' + r.phase + '”.' : '';
+  let msg;
+  if (r.hidden) {
+    msg = 'The page stopped because you left it while it was working (iPhone pauses and closes pages in the background).' + where + ' Tap “Choose video”, then “Make captions”, and stay on this page with the screen on until it finishes.';
+  } else if (/reading the sound/.test(r.phase || '')) {
+    msg = 'Safari closed the page while reading the sound of the video (' + r.mb + ' MB, ' + r.sec + ' s). Big video files can run the phone out of memory. Try a smaller or shorter video: save it again with a lower quality, or trim it.';
+  } else if (r.quality === 'accurate') {
     settings.quality = 'fast'; saveSettings();
     $('input[name=quality][value=fast]').checked = true;
-    n.textContent = 'Last time Safari closed the page while making captions. This usually means the phone ran out of memory. I switched you to “Faster”. Tap “Choose video” and try again. If it happens again, open “More options” and turn on Safe mode.';
+    msg = 'Safari closed the page while making captions, probably because the phone ran out of memory.' + where + ' I switched you to “Faster”. Tap “Choose video” and try again.';
   } else {
     settings.safe = true; saveSettings(); $('#safeMode').checked = true;
-    n.textContent = 'Last time Safari closed the page even on “Faster”. I turned on Safe mode (slower, but gentler on memory). Close other apps and tabs, then try again with a shorter video.';
+    msg = 'Safari closed the page even on “Faster”.' + where + ' I turned on Safe mode (slower, but gentler on memory). Close other apps and tabs, then try again with a short video (under 30 seconds).';
   }
+  n.replaceChildren(el('div', {}, msg), el('button', { class: 'btn small', type: 'button', style: 'margin-top:10px', onclick: () => $('#btnLog').click() }, 'Show details'));
 }
 
 loadSettings();

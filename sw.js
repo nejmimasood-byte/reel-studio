@@ -1,5 +1,5 @@
 // Reel Studio service worker: lets the app open without internet after the first visit.
-const CACHE = 'reel-studio-v2';
+const CACHE = 'reel-studio-v3';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'transcribe-worker.js', 'manifest.webmanifest',
   'fonts/PlayfairDisplay-Bold.ttf', 'fonts/PlayfairDisplay-BoldItalic.ttf', 'fonts/Caveat-Bold.ttf', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
