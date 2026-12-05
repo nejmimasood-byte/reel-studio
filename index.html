@@ -61,6 +61,7 @@
 
     <h2><span class="num">4</span> Make the captions</h2>
     <button id="btnMake" class="btn primary big" type="button" disabled>Make captions</button>
+    <button id="btnSkip" class="btn big" type="button" disabled style="margin-top:10px">Skip captions: just edit the video</button>
     <p class="hint" id="makeHint">Choose a video first.</p>
   </section>
 
@@ -89,19 +90,44 @@
         </div>
       </div>
       <div class="list-col">
-        <div class="toolbar">
-          <button id="btnUndo" class="btn small" type="button" disabled>↩ Undo</button>
-          <button id="btnStyle" class="btn small primary" type="button">🎨 Style</button>
-          <div class="grouper" title="How many words show at once">
-            <button id="btnFewer" class="btn small" type="button" aria-label="Fewer words at a time">−</button>
-            <span><b id="nWords">1</b> word<span id="nWordsS"></span> at a time</span>
-            <button id="btnMore" class="btn small" type="button" aria-label="More words at a time">+</button>
+        <nav class="tabs" role="tablist">
+          <button type="button" class="on" data-tab="captions">Captions</button>
+          <button type="button" data-tab="clips">Clips</button>
+          <button type="button" data-tab="sounds">Sounds</button>
+        </nav>
+
+        <div id="tab-captions" class="tabpane">
+          <div class="toolbar">
+            <button id="btnUndo" class="btn small" type="button" disabled>↩ Undo</button>
+            <button id="btnStyle" class="btn small primary" type="button">🎨 Style</button>
+            <div class="grouper" title="How many words show at once">
+              <button id="btnFewer" class="btn small" type="button" aria-label="Fewer words at a time">−</button>
+              <span><b id="nWords">1</b> word<span id="nWordsS"></span> at a time</span>
+              <button id="btnMore" class="btn small" type="button" aria-label="More words at a time">+</button>
+            </div>
           </div>
+          <div id="editNote" class="note" hidden></div>
+          <ul id="list" class="list"></ul>
+          <p id="emptyNote" class="hint" hidden>No captions yet. Tap “+ Add caption”.</p>
+          <button id="btnAddFirst" class="btn small" type="button">+ Add caption</button>
         </div>
-        <div id="editNote" class="note" hidden></div>
-        <ul id="list" class="list"></ul>
-        <p id="emptyNote" class="hint" hidden>No captions yet. Tap “+ Add caption”.</p>
-        <button id="btnAddFirst" class="btn small" type="button">+ Add caption</button>
+
+        <div id="tab-clips" class="tabpane" hidden>
+          <div class="tl-wrap"><div id="tl" class="tlstrip"></div></div>
+          <div class="toolbar">
+            <button class="btn small undoBtn" type="button" disabled>↩ Undo</button>
+            <button id="btnSplit" class="btn small primary" type="button">✂ Split here</button>
+            <button id="btnJoin" class="btn small" type="button">Join</button>
+            <button id="btnDelClip" class="btn small danger" type="button">Delete</button>
+          </div>
+          <div id="clipPanel" class="panel"></div>
+          <div id="trPanel" class="panel" hidden></div>
+          <p class="hint">Move the video to where you want to cut, then tap <b>Split here</b>. Tap a clip to trim or delete it. Tap the circle between two clips to add an effect.</p>
+        </div>
+
+        <div id="tab-sounds" class="tabpane" hidden>
+          <div id="soundsPane"></div>
+        </div>
       </div>
     </div>
     <div id="sheet" class="sheet" hidden>
@@ -120,7 +146,7 @@
           <output id="vEnd">0.00</output>
           <button class="btn small" data-t="end" data-d="1" type="button" aria-label="End later">+</button></div>
         <div class="trow"><span class="tl">Step</span>
-          <div class="seg" id="stepSeg">
+          <div class="seg stepSeg">
             <button type="button" data-s="0.05">0.05s</button>
             <button type="button" data-s="0.1" class="on">0.1s</button>
             <button type="button" data-s="0.5">0.5s</button>

@@ -17,3 +17,8 @@ Locally: `python3 -m http.server 8000` then open http://localhost:8000. Add `?mo
 ## Caption templates (v1.1)
 8 font-pair templates (`style.js`), 9 colour combos plus custom colours, words-at-a-time (1–6), auto "second font" rules,
 drag-to-position (all captions or just one). Plain text, no outline (optional soft shadow). Fonts are in `fonts/` (OFL licensed, see `fonts/licenses`).
+
+## Clips, effects, sounds (v1.2)
+- `clips.js`: split / trim / delete / join; captions and sounds stay in original-video time.
+- `fx.js`: transitions between clips (fade, flash, zoom punch, whip, glitch, shake, spin).
+- `sfx.js`: ~20 built-in sounds generated in the browser (no downloads) + "My sounds" saved in IndexedDB.

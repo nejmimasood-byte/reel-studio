@@ -1,6 +1,9 @@
 // Reel Studio v1 - everything runs on your device.
+import * as K from './clips.js';
+import { TRANSITIONS, trById, drawTransition } from './fx.js';
+import * as SFX from './sfx.js';
 import { TEMPLATES, PALETTES, RULES, tplById, paletteById, defaultStyle, loadTemplateFonts, isAccent, drawCaption } from './style.js';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MOCK = new URLSearchParams(location.search).has('mock'); // test mode: fake captions, no model
@@ -151,7 +154,9 @@ const state = {
   captions: [], nWords: 1, selectedId: null, step: 0.1,
   history: [], worker: null, exporting: null, playUntil: null,
   style: defaultStyle(),
+  clips: [], sfx: [], mine: [], tab: 'captions', selClip: null, selCut: null, trDur: 0.5,
 };
+let nextSfxId = 1;
 let nextId = 1;
 const vid = $('#vid');
 const preview = $('#preview');
@@ -260,27 +265,28 @@ function wordsLookReliable(chunks) {
 }
 
 /* undo + save */
-function snapshot() { return JSON.stringify({ captions: state.captions, nWords: state.nWords, style: state.style }); }
+function snapshot() { return JSON.stringify({ captions: state.captions, nWords: state.nWords, style: state.style, clips: state.clips, sfx: state.sfx }); }
 function commit() {
   state.history.push(snapshot());
   if (state.history.length > 40) state.history.shift();
-  $('#btnUndo').disabled = false;
+  $$('#btnUndo, .undoBtn').forEach((b) => (b.disabled = false));
 }
 function afterChange() { sortCaps(); renderList(); renderSheet(); persist(); }
-$('#btnUndo').addEventListener('click', () => {
+$$('#btnUndo, .undoBtn').forEach((b) => b.addEventListener('click', () => {
   const s = state.history.pop();
   if (!s) return;
   const o = JSON.parse(s);
   state.captions = o.captions; state.nWords = o.nWords; if (o.style) { state.style = o.style; applyStyleVars(); saveStyle(); }
+  if (o.clips) { state.clips = o.clips; state.sfx = o.sfx || []; state.selClip = null; state.selCut = null; renderClips(); renderSounds(); }
   if (!state.captions.find((c) => c.id === state.selectedId)) state.selectedId = null;
-  $('#btnUndo').disabled = state.history.length === 0;
+  $$('#btnUndo, .undoBtn').forEach((x) => (x.disabled = state.history.length === 0));
   updateGrouper(); afterChange(); drawNow();
-});
+}));
 function fileKey() { return state.file ? 'reel:caps:' + state.file.name + ':' + state.file.size + ':' + state.file.lastModified : null; }
 function persist() {
   const k = fileKey();
   if (!k) return;
-  try { localStorage.setItem(k, JSON.stringify({ captions: state.captions, nWords: state.nWords, mode: settings.mode, savedAt: Date.now() })); } catch { /* storage full: ok */ }
+  try { localStorage.setItem(k, JSON.stringify({ captions: state.captions, nWords: state.nWords, mode: settings.mode, clips: state.clips, sfx: state.sfx, savedAt: Date.now() })); } catch { /* storage full: ok */ }
 }
 
 /* ---------------------------------------------------------------- drawing (preview + export share this) */
@@ -320,9 +326,17 @@ function activeCaption(t) {
 function drawFrame(ctx, w, h, t) {
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, w, h);
-  if (vid.readyState >= 2) { try { ctx.drawImage(vid, 0, 0, w, h); } catch { /* frame not ready */ } }
+  let over = null;
+  if (vid.readyState >= 2) {
+    try {
+      const tr = state.clips.length > 1 ? K.transitionAt(state.clips, K.srcToOut(state.clips, t)) : null;
+      if (tr) over = drawTransition(ctx, w, h, tr.type, tr.u, vid);
+      else ctx.drawImage(vid, 0, 0, w, h);
+    } catch { /* frame not ready */ }
+  }
   const c = activeCaption(t);
   if (c) drawCaption(ctx, w, h, c, capIndex(c), styleNow());
+  if (over) over();
   return c;
 }
 function drawNow() { if (state.vw) drawFrame(pctx, preview.width, preview.height, vid.currentTime); }
@@ -330,15 +344,21 @@ function drawNow() { if (state.vw) drawFrame(pctx, preview.width, preview.height
 let lastActive = null;
 function previewLoop() {
   if (state.screen === 'edit') {
+    if (!vid.paused) {
+      const r = advancePlayhead();
+      if (r === 'ended') { vid.pause(); const last = state.clips[state.clips.length - 1]; vid.currentTime = Math.max(last.s0, last.s1 - 0.05); }
+    }
     const t = vid.currentTime;
     const c = drawFrame(pctx, preview.width, preview.height, t);
     drawGuides(pctx, preview.width, preview.height);
     const id = c ? c.id : null;
     if (id !== lastActive) { lastActive = id; markNow(id); }
     if (!vid.paused && state.playUntil != null && t >= state.playUntil) { vid.pause(); state.playUntil = null; }
-    $('#timeLabel').textContent = fmtClock(t) + ' / ' + fmtClock(state.duration).slice(0, -2);
-    if (!seekDragging) $('#seek').value = String(Math.round((t / (state.duration || 1)) * 1000));
+    const o = K.srcToOut(state.clips, t), D = K.total(state.clips);
+    $('#timeLabel').textContent = fmtClock(o) + ' / ' + fmtClock(D).replace(/\.\d$/, '');
+    if (!seekDragging) $('#seek').value = String(Math.round((o / (D || 1)) * 1000));
     $('#btnPlay').textContent = vid.paused ? '▶ Play' : '❚❚ Pause';
+    if (state.tab === 'clips') movePlayhead(t);
   }
   requestAnimationFrame(previewLoop);
 }
@@ -358,7 +378,7 @@ $('#file').addEventListener('change', async (e) => {
 async function openVideo(f) {
   log('picked ' + f.name + ' ' + f.size);
   if (state.url) URL.revokeObjectURL(state.url);
-  state.file = f; state.audioBuffer = null; state.audio16k = null; state.captions = []; state.history = []; state.selectedId = null;
+  state.file = f; state.audioBuffer = null; state.audio16k = null; state.captions = []; state.history = []; state.selectedId = null; state.sfx = []; state.selClip = null; state.selCut = null;
   state.url = URL.createObjectURL(f);
   vid.muted = true;
   vid.src = state.url;
@@ -383,17 +403,18 @@ async function openVideo(f) {
   const w = $('#fileWarn');
   w.hidden = warns.length === 0;
   w.replaceChildren(...warns.map((x) => el('div', {}, x)));
-  $('#btnMake').disabled = false;
+  state.clips = K.makeClips(state.duration);
+  $('#btnMake').disabled = false; $('#btnSkip').disabled = false;
   $('#makeHint').textContent = 'The first time, the app downloads the speech model. After that it works without internet.';
 
   const saved = (() => { try { return JSON.parse(localStorage.getItem(fileKey()) || 'null'); } catch { return null; } })();
-  if (saved && saved.captions && saved.captions.length) {
+  if (saved && ((saved.captions && saved.captions.length) || (saved.clips && saved.clips.length > 1) || (saved.sfx && saved.sfx.length))) {
     modal([
-      el('h3', {}, 'Found your earlier captions'),
-      el('p', {}, 'You already made captions for this video. Use them?'),
+      el('h3', {}, 'Found your earlier work'),
+      el('p', {}, 'You already edited this video before (captions, cuts or sounds). Use that?'),
       el('div', { class: 'row' },
         el('button', { class: 'btn', type: 'button', onclick: closeModal }, 'No, start fresh'),
-        el('button', { class: 'btn primary', type: 'button', onclick: () => { closeModal(); state.captions = saved.captions; state.captions.forEach((c) => c.words.forEach((w) => { if (w.hl === false) w.hl = null; })); state.nWords = saved.nWords || 1; nextId = Math.max(nextId, ...state.captions.map((c) => c.id + 1)); openEditor(); } }, 'Yes, use them')),
+        el('button', { class: 'btn primary', type: 'button', onclick: () => { closeModal(); restoreSaved(saved); state.captions.forEach((c) => c.words.forEach((w) => { if (w.hl === false) w.hl = null; })); state.nWords = saved.nWords || 1; nextId = Math.max(nextId, ...state.captions.map((c) => c.id + 1)); openEditor(); } }, 'Yes, use them')),
     ]);
   }
 }
@@ -486,7 +507,7 @@ async function makeCaptions() {
     flat.forEach((w) => { w.start = Math.min(w.start, state.duration); w.end = Math.min(w.end, state.duration); });
     state.nWords = wantWords && reliable ? 1 : 4;
     state.captions = groupFlat(flat, state.nWords);
-    state.history = []; $('#btnUndo').disabled = true;
+    state.history = []; $$('#btnUndo, .undoBtn').forEach((x) => (x.disabled = true));
     persist();
     let note = '';
     if (!state.captions.length) note = 'I did not hear any speech. You can add captions by hand with “+ Add caption”.';
@@ -596,6 +617,8 @@ function openEditor() {
   state.editNote = '';
   state.selectedId = null;
   updateGrouper(); renderList(); renderSheet();
+  state.selClip = null; state.selCut = null;
+  setTab('captions'); refreshMine().then(() => { if (state.tab === 'sounds') renderSounds(); });
   vid.muted = false;
   vid.currentTime = 0.01;
   useFonts().then(drawNow);
@@ -634,7 +657,7 @@ function wordsEl(c) {
 function renderList() {
   const ul = $('#list');
   ul.replaceChildren(...state.captions.map((c) => el('li', {
-    'data-id': c.id, class: c.id === state.selectedId ? 'sel' : '', role: 'button', tabindex: '0',
+    'data-id': c.id, class: (c.id === state.selectedId ? 'sel' : '') + (K.clipIndexAt(state.clips, (c.start + c.end) / 2) < 0 ? ' cut' : ''), role: 'button', tabindex: '0',
     onclick: () => select(c.id),
   }, el('span', { class: 'tm' }, c.start.toFixed(1) + 's'), el('span', { class: 'tx' }, wordsEl(c)))));
   $('#emptyNote').hidden = state.captions.length > 0;
@@ -657,9 +680,10 @@ function select(id, noSeek) {
 }
 function renderSheet() {
   const c = selCap();
-  $('#sheet').hidden = !c;
-  $('#s-edit').classList.toggle('has-sheet', !!c);
-  if (!c) return;
+  const showIt = !!c && state.tab === 'captions';
+  $('#sheet').hidden = !showIt;
+  $('#s-edit').classList.toggle('has-sheet', showIt);
+  if (!c || !showIt) return;
   $('#sheetText').replaceChildren(wordsEl(c));
   $('#vStart').textContent = c.start.toFixed(2) + ' s';
   $('#vEnd').textContent = c.end.toFixed(2) + ' s';
@@ -680,10 +704,13 @@ $$('.trow button[data-t]').forEach((b) => b.addEventListener('click', () => {
   $$('#list li').forEach((l) => l.classList.toggle('sel', Number(l.dataset.id) === keep));
   renderSheet(); persist();
 }));
-$$('#stepSeg button').forEach((b) => b.addEventListener('click', () => {
-  state.step = Number(b.dataset.s);
-  $$('#stepSeg button').forEach((x) => x.classList.toggle('on', x === b));
-}));
+function bindStepSeg(root) {
+  $$('.stepSeg button', root).forEach((b) => b.addEventListener('click', () => {
+    state.step = Number(b.dataset.s);
+    $$('.stepSeg button').forEach((x) => x.classList.toggle('on', Number(x.dataset.s) === state.step));
+  }));
+}
+bindStepSeg(document);
 
 // edit text
 $('#btnEditText').addEventListener('click', () => {
@@ -756,16 +783,272 @@ $('#btnPlayCap').addEventListener('click', () => {
   vid.play().catch((e) => showError(e, 'play'));
 });
 
-// transport
+// transport (the slider and clock show the EDITED video's time, after cuts)
 let seekDragging = false;
 const seek = $('#seek');
-seek.addEventListener('input', () => { seekDragging = true; vid.currentTime = (Number(seek.value) / 1000) * state.duration; });
+seek.addEventListener('input', () => {
+  seekDragging = true;
+  const D = K.total(state.clips);
+  const t = K.outToSrc(state.clips, (Number(seek.value) / 1000) * D);
+  vid.currentTime = t; lastSrc = t;
+});
 seek.addEventListener('change', () => { seekDragging = false; });
-$('#btnPlay').addEventListener('click', () => {
-  if (vid.paused) { state.playUntil = null; if (vid.ended || vid.currentTime >= state.duration - 0.05) vid.currentTime = 0; vid.muted = false; vid.play().catch((e) => showError(e, 'play')); }
-  else vid.pause();
+$('#btnPlay').addEventListener('click', async () => {
+  if (!vid.paused) { vid.pause(); return; }
+  try { getAudioCtx().resume(); } catch { /* ok */ }
+  state.playUntil = null;
+  const last = state.clips[state.clips.length - 1];
+  if (vid.ended || vid.currentTime >= last.s1 - 0.05) vid.currentTime = state.clips[0].s0;
+  await prefetchSfx();
+  lastSrc = vid.currentTime;
+  vid.muted = false;
+  vid.play().catch((e) => showError(e, 'play'));
 });
 vid.addEventListener('seeked', () => { if (state.screen === 'edit') drawNow(); });
+
+/* ---------------------------------------------------------------- playback core (cuts + sound effects) */
+let lastSrc = 0;       // last original-video time seen while playing
+let sfxOut = null;     // where sound effects go: null = speakers (preview), or the recorder (export)
+
+// Call every frame while playing. Skips deleted parts, fires sound effects.
+// Returns 'ended', 'jumped' or 'ok'.
+function advancePlayhead(onJump) {
+  const t = vid.currentTime, clips = state.clips;
+  if (K.clipIndexAt(clips, t) === -1) {
+    const next = clips.find((c) => c.s0 >= t);
+    if (!next) return 'ended';
+    vid.currentTime = next.s0; lastSrc = next.s0 - 0.001;
+    if (onJump) onJump(next.s0);
+    return 'jumped';
+  }
+  if (t > lastSrc && t - lastSrc < 0.35) {
+    for (const e of state.sfx) if (e.t > lastSrc && e.t <= t) playSfx(e);
+  }
+  lastSrc = t;
+  return 'ok';
+}
+function playSfx(e) {
+  const buf = SFX.peek(e.sid);
+  if (!buf) return;
+  const ctx = getAudioCtx();
+  const s = ctx.createBufferSource(); s.buffer = buf;
+  const g = ctx.createGain(); g.gain.value = e.vol == null ? 1 : e.vol;
+  s.connect(g); g.connect(sfxOut || ctx.destination);
+  s.start();
+}
+async function prefetchSfx() {
+  const ctx = getAudioCtx();
+  for (const sid of new Set(state.sfx.map((e) => e.sid))) {
+    try { await SFX.getBuffer(sid, ctx); } catch (e) { log('sound missing: ' + sid + ' ' + e.message); }
+  }
+}
+
+/* ---------------------------------------------------------------- tabs */
+$$('.tabs button').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
+function setTab(name) {
+  state.tab = name;
+  $('#s-edit').dataset.tab = name;
+  $$('.tabs button').forEach((x) => x.classList.toggle('on', x.dataset.tab === name));
+  for (const t of ['captions', 'clips', 'sounds']) $('#tab-' + t).hidden = t !== name;
+  renderSheet();
+  if (name === 'clips') renderClips();
+  if (name === 'sounds') renderSounds();
+}
+function restoreSaved(saved) {
+  state.captions = saved.captions || [];
+  const ok = (c) => c && isFinite(c.s0) && isFinite(c.s1) && c.s1 > c.s0 && c.s1 <= state.duration + 0.05;
+  if (Array.isArray(saved.clips) && saved.clips.length && saved.clips.every(ok)) { state.clips = saved.clips; K.syncClipIds(state.clips); }
+  state.sfx = Array.isArray(saved.sfx) ? saved.sfx.filter((e) => e && isFinite(e.t)) : [];
+  nextSfxId = Math.max(1, ...state.sfx.map((e) => e.id + 1));
+}
+$('#btnSkip').addEventListener('click', () => { state.captions = []; state.nWords = 1; state.editNote = 'No captions yet. Use “+ Add caption” on the Captions tab if you want some.'; openEditor(); });
+
+/* ---------------------------------------------------------------- clips tab: split, trim, delete, effects between clips */
+const secs = (x) => x.toFixed(2) + ' s';
+function seekSrc(t) { vid.pause(); vid.currentTime = Math.max(0, Math.min(state.duration, t)); lastSrc = vid.currentTime; }
+function changed() { persist(); renderClips(); renderList(); drawNow(); }
+
+function renderClips() {
+  K.layout(state.clips);
+  const tl = $('#tl');
+  const items = [];
+  state.clips.forEach((c, i) => {
+    if (i > 0) {
+      const has = c.tr && c.tr.type !== 'none';
+      items.push(el('button', { class: 'cutbtn' + (has ? ' has' : '') + (state.selCut === i ? ' on' : ''), type: 'button', 'aria-label': 'Effect between clips ' + i + ' and ' + (i + 1),
+        onclick: () => { state.selCut = i; state.selClip = null; seekSrc(c.s0 + 0.02); renderClips(); } }, has ? trById(c.tr.type).icon : '+'));
+    }
+    const node = el('button', { class: 'clip' + (state.selClip === i ? ' on' : ''), type: 'button', style: `flex-grow:${Math.max(0.2, c.s1 - c.s0)}`,
+      onclick: () => { state.selClip = i; state.selCut = null; seekSrc(c.s0 + 0.02); renderClips(); } },
+      'Clip ' + (i + 1), el('small', {}, (c.s1 - c.s0).toFixed(1) + ' s'));
+    state.sfx.forEach((e) => { if (e.t >= c.s0 && e.t < c.s1) node.append(el('i', { class: 'sfxdot', style: `left:${((e.t - c.s0) / (c.s1 - c.s0)) * 100}%` })); });
+    items.push(node);
+  });
+  items.push(el('i', { class: 'playhead', id: 'playhead' }));
+  tl.replaceChildren(...items);
+
+  const cp = $('#clipPanel'), tp = $('#trPanel');
+  cp.hidden = state.selClip == null;
+  tp.hidden = state.selCut == null;
+  $('#btnJoin').disabled = !(state.selClip != null && K.canJoin(state.clips, state.selClip));
+  $('#btnDelClip').disabled = state.selClip == null || state.clips.length <= 1;
+  if (state.selClip != null) {
+    const i = Math.min(state.selClip, state.clips.length - 1), c = state.clips[i];
+    const row = (label, edge) => el('div', { class: 'trow' }, el('span', { class: 'tl' }, label),
+      el('button', { class: 'btn small', type: 'button', onclick: () => trimClip(i, edge, -1), 'aria-label': label + ' earlier' }, '−'),
+      el('output', {}, secs(edge === 'start' ? c.s0 : c.s1)),
+      el('button', { class: 'btn small', type: 'button', onclick: () => trimClip(i, edge, 1), 'aria-label': label + ' later' }, '+'));
+    const seg = el('div', { class: 'seg stepSeg' }, [0.05, 0.1, 0.5].map((s) => el('button', { type: 'button', 'data-s': s, class: s === state.step ? 'on' : '' }, s + 's')));
+    cp.replaceChildren(el('h4', {}, 'Clip ' + (i + 1) + ' of ' + state.clips.length + '  ·  ' + (c.s1 - c.s0).toFixed(1) + ' s long'),
+      el('div', { class: 'hint', style: 'margin:0' }, 'Trim it with − and +. Times are from your original video.'),
+      row('Starts at', 'start'), row('Ends at', 'end'), el('div', { class: 'trow' }, el('span', { class: 'tl' }, 'Step'), seg));
+    bindStepSeg(cp);
+  }
+  if (state.selCut != null) {
+    const i = Math.min(state.selCut, state.clips.length - 1), c = state.clips[i];
+    const cur = c.tr ? c.tr.type : 'none';
+    const grid = el('div', { class: 'trgrid' }, TRANSITIONS.map((t) => el('button', { class: 'trcard' + (t.id === cur ? ' on' : ''), type: 'button',
+      onclick: () => setTransition(i, t.id) }, el('b', {}, t.icon), t.name)));
+    const dseg = el('div', { class: 'seg' }, [0.3, 0.5, 0.8].map((d) => el('button', { type: 'button', class: d === (c.tr ? c.tr.dur : state.trDur) ? 'on' : '',
+      onclick: () => { state.trDur = d; if (c.tr) { commit(); c.tr.dur = d; changed(); } else renderClips(); } }, d + ' s')));
+    tp.replaceChildren(el('h4', {}, 'Effect between clip ' + i + ' and clip ' + (i + 1)), grid,
+      el('div', { class: 'trow' }, el('span', { class: 'tl' }, 'Length'), dseg),
+      el('div', { class: 'row' },
+        el('button', { class: 'btn small primary', type: 'button', onclick: () => tryTransition(i) }, '▶ Try it'),
+        el('button', { class: 'btn small', type: 'button', onclick: () => useOnAll(i) }, 'Use on all cuts')));
+  }
+}
+function movePlayhead(t) {
+  const ph = $('#playhead'); if (!ph) return;
+  const i = K.clipIndexAt(state.clips, t);
+  const node = $$('#tl .clip')[Math.max(0, i)];
+  if (!node) return;
+  const c = state.clips[Math.max(0, i)];
+  const f = i < 0 ? 0 : (t - c.s0) / (c.s1 - c.s0);
+  ph.style.left = (node.offsetLeft + node.offsetWidth * f) + 'px';
+}
+function trimClip(i, edge, dir) {
+  commit();
+  K.trim(state.clips, i, edge, dir * state.step, state.duration);
+  const c = state.clips[i];
+  seekSrc(edge === 'start' ? c.s0 + 0.02 : c.s1 - 0.08);
+  changed();
+}
+function setTransition(i, type) {
+  commit();
+  const c = state.clips[i];
+  c.tr = type === 'none' ? null : { type, dur: state.trDur };
+  changed(); tryTransition(i);
+}
+function useOnAll(i) {
+  const type = state.clips[i].tr ? state.clips[i].tr.type : null;
+  if (!type) { toast('Pick an effect first'); return; }
+  commit();
+  state.clips.forEach((c, k) => { if (k > 0) c.tr = { type, dur: state.clips[i].tr.dur }; });
+  changed(); toast('Used on all cuts');
+}
+async function tryTransition(i) {
+  const c = state.clips[i], tr = c.tr;
+  const lead = (tr ? tr.dur : 0.5) / 2 + 0.6;
+  try { getAudioCtx().resume(); } catch { /* ok */ }
+  await prefetchSfx();
+  const prev = state.clips[i - 1];
+  const from = Math.max(prev.s0, prev.s1 - lead);
+  vid.currentTime = from; lastSrc = from; vid.muted = false;
+  state.playUntil = Math.min(c.s1, c.s0 + lead);
+  vid.play().catch((e) => showError(e, 'play'));
+}
+$('#btnSplit').addEventListener('click', () => {
+  commit();
+  const idx = K.split(state.clips, vid.currentTime);
+  if (idx < 0) { state.history.pop(); toast('Move the video to a spot at least 0.3 s from the edges of a clip'); return; }
+  state.selClip = idx; state.selCut = null; changed(); toast('Split into ' + state.clips.length + ' clips');
+});
+$('#btnJoin').addEventListener('click', () => {
+  if (state.selClip == null) return;
+  commit();
+  if (K.join(state.clips, state.selClip)) { state.selCut = null; changed(); toast('Joined'); } else { state.history.pop(); }
+});
+$('#btnDelClip').addEventListener('click', () => {
+  if (state.selClip == null || state.clips.length <= 1) return;
+  commit();
+  K.remove(state.clips, state.selClip);
+  state.selClip = null; state.selCut = null; seekSrc(state.clips[0].s0 + 0.02);
+  changed(); toast('Clip deleted. Tap Undo to bring it back.');
+});
+
+/* ---------------------------------------------------------------- sounds tab */
+async function refreshMine() { try { state.mine = await SFX.listMine(); } catch (e) { log('my sounds: ' + e.message); state.mine = []; } }
+async function auditionSound(sid) {
+  try {
+    const ctx = getAudioCtx(); try { await ctx.resume(); } catch { /* ok */ }
+    const buf = await SFX.getBuffer(sid, ctx);
+    const s = ctx.createBufferSource(); s.buffer = buf; s.connect(ctx.destination); s.start();
+  } catch (e) { showError(e, 'sound effect'); }
+}
+async function addSfx(sid) {
+  commit();
+  const t = Math.min(state.duration, Math.max(0, vid.currentTime));
+  state.sfx.push({ id: nextSfxId++, sid, t: r2(t), vol: 1 });
+  state.sfx.sort((a, b) => a.t - b.t);
+  try { await SFX.getBuffer(sid, getAudioCtx()); } catch (e) { showError(e, 'sound effect'); }
+  persist(); renderSounds(); renderClips();
+  toast('Added at ' + fmtClock(K.srcToOut(state.clips, t)));
+}
+function sRow(name, sub, buttons) {
+  return el('div', { class: 'srow' }, el('div', { class: 'nm' }, name, sub ? el('small', {}, sub) : null), ...buttons);
+}
+const VOLS = [1, 0.7, 0.4, 1.4];
+function renderSounds() {
+  const pane = $('#soundsPane');
+  const out = [];
+  out.push(el('div', { class: 'sgroup' }, 'On your video (' + state.sfx.length + ')'));
+  if (!state.sfx.length) out.push(el('p', { class: 'hint' }, 'Nothing yet. Move the video to the spot you want, then tap “+ Add” next to a sound below.'));
+  state.sfx.forEach((e) => {
+    const nudge = (d) => { commit(); e.t = r2(Math.max(0, Math.min(state.duration, e.t + d * state.step))); state.sfx.sort((a, b) => a.t - b.t); persist(); renderSounds(); renderClips(); seekSrc(e.t); };
+    out.push(sRow(SFX.soundName(e.sid, state.mine), 'at ' + fmtClock(K.srcToOut(state.clips, e.t)) + ' · vol ' + Math.round((e.vol == null ? 1 : e.vol) * 100) + '%', [
+      el('button', { class: 'btn', type: 'button', 'aria-label': 'Play', onclick: () => auditionSound(e.sid) }, '▶'),
+      el('button', { class: 'btn', type: 'button', 'aria-label': 'Earlier', onclick: () => nudge(-1) }, '−'),
+      el('button', { class: 'btn', type: 'button', 'aria-label': 'Later', onclick: () => nudge(1) }, '+'),
+      el('button', { class: 'btn', type: 'button', 'aria-label': 'Volume', onclick: () => { commit(); e.vol = VOLS[(VOLS.indexOf(e.vol == null ? 1 : e.vol) + 1) % VOLS.length]; persist(); renderSounds(); } }, '🔊'),
+      el('button', { class: 'btn danger', type: 'button', 'aria-label': 'Remove', onclick: () => { commit(); state.sfx = state.sfx.filter((x) => x !== e); persist(); renderSounds(); renderClips(); } }, '✕'),
+    ]));
+  });
+  out.push(el('div', { class: 'sgroup' }, 'My sounds (saved on this phone)'));
+  const input = el('input', { type: 'file', accept: 'audio/*,.mp3,.m4a,.wav,.aac,.ogg', multiple: true, class: 'visually-hidden', id: 'sfxFile' });
+  input.addEventListener('change', async () => {
+    const files = [...(input.files || [])];
+    let ok = 0;
+    for (const f of files) {
+      try {
+        const ab = await f.arrayBuffer();
+        const buf = await new Promise((res, rej) => getAudioCtx().decodeAudioData(ab, res, rej)); // checks the file is real audio
+        if (buf.duration > 60) throw new Error(f.name + ' is longer than 60 seconds.');
+        await SFX.saveMine(f); ok++;
+      } catch (e) { showError(e, 'sound upload', 'I could not add ' + f.name); }
+    }
+    input.value = '';
+    await refreshMine(); renderSounds();
+    if (ok) toast(ok + ' sound' + (ok === 1 ? '' : 's') + ' saved on this phone');
+  });
+  out.push(el('label', { class: 'btn uploadbtn', for: 'sfxFile' }, '＋ Add my own sounds'), input);
+  if (!state.mine.length) out.push(el('p', { class: 'hint' }, 'Upload mp3, m4a or wav files once. They stay saved here, so you never have to upload them again.'));
+  state.mine.forEach((m) => out.push(sRow(m.name, (m.size / 1024).toFixed(0) + ' KB', [
+    el('button', { class: 'btn', type: 'button', onclick: () => auditionSound(m.id) }, '▶'),
+    el('button', { class: 'btn primary', type: 'button', onclick: () => addSfx(m.id) }, '+ Add'),
+    el('button', { class: 'btn danger', type: 'button', 'aria-label': 'Delete', onclick: () => confirmBox('Delete “' + m.name + '”?', 'It will be removed from this phone and from any video that uses it.', 'Delete', async () => {
+      await SFX.deleteMine(m.id); state.sfx = state.sfx.filter((e) => e.sid !== m.id); persist(); await refreshMine(); renderSounds(); renderClips();
+    }, true) }, '🗑'),
+  ])));
+  SFX.CATEGORIES.forEach((cat) => {
+    out.push(el('div', { class: 'sgroup' }, cat));
+    SFX.BUILTIN.filter((b) => b.cat === cat).forEach((b) => out.push(sRow(b.name, null, [
+      el('button', { class: 'btn', type: 'button', 'aria-label': 'Play ' + b.name, onclick: () => auditionSound(b.id) }, '▶'),
+      el('button', { class: 'btn primary', type: 'button', onclick: () => addSfx(b.id) }, '+ Add'),
+    ])));
+  });
+  pane.replaceChildren(...out);
+}
 
 /* ---------------------------------------------------------------- style panel (templates, colours, position) */
 function setStyle(patch, quiet) {
@@ -905,9 +1188,9 @@ $('#btnExport').addEventListener('click', () => {
   const ex = $('#exCanvas');
   const w = Math.min(1080, state.vw);
   ex.width = w; ex.height = Math.round((w * state.vh) / state.vw / 2) * 2;
-  drawFrame(ex.getContext('2d'), ex.width, ex.height, 0);
+  drawFrame(ex.getContext('2d'), ex.width, ex.height, state.clips[0].s0);
   $('#exTitle').textContent = 'Export your video';
-  $('#exInfo').textContent = 'Exporting takes about as long as your video (about ' + Math.ceil(state.duration) + ' seconds). Keep Safari open, keep the screen on, and do not switch apps. The video plays quickly on this screen while it is recorded.';
+  $('#exInfo').textContent = 'Exporting takes about as long as your edited video (about ' + Math.ceil(K.total(state.clips)) + ' seconds). Keep Safari open, keep the screen on, and do not switch apps. The video plays quickly on this screen while it is recorded.';
   $('#exResult').hidden = true; $('#exBarWrap').hidden = true; $('#exStatus').textContent = '';
   $('#btnStartExport').hidden = false; $('#btnCancelExport').hidden = true; $('#btnBackEdit').hidden = false;
   show('export');
@@ -944,9 +1227,17 @@ async function runExport(ctx) {
   const ex = $('#exCanvas'), ectx = ex.getContext('2d');
   const stream = ex.captureStream(30);
   const dest = ctx.createMediaStreamDestination();
-  const src = ctx.createBufferSource();
-  src.buffer = state.audioBuffer;
-  src.connect(dest);
+  let src = null;
+  // The original sound follows the picture: it restarts after every cut-out gap.
+  const startAudioAt = (t) => {
+    try { if (src) src.stop(); } catch { /* ok */ }
+    let end = t, i = K.clipIndexAt(state.clips, t);
+    if (i < 0) return;
+    end = state.clips[i].s1;
+    while (i + 1 < state.clips.length && Math.abs(state.clips[i + 1].s0 - end) < 0.001) { i++; end = state.clips[i].s1; }
+    src = ctx.createBufferSource(); src.buffer = state.audioBuffer; src.connect(dest);
+    src.start(0, t, Math.max(0.01, end - t));
+  };
   dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
 
   const mime = pickMime();
@@ -960,7 +1251,7 @@ async function runExport(ctx) {
 
   vid.muted = true;
   vid.pause();
-  vid.currentTime = 0;
+  vid.currentTime = state.clips[0].s0;
   await new Promise((r) => { const t = setTimeout(r, 800); vid.addEventListener('seeked', () => { clearTimeout(t); r(); }, { once: true }); });
 
   let cancelled = false, hiddenAbort = false;
@@ -968,31 +1259,38 @@ async function runExport(ctx) {
   document.addEventListener('visibilitychange', onHide);
   state.exporting = { cancel: () => { cancelled = true; } };
 
+  await prefetchSfx();
+  sfxOut = dest;
+  lastSrc = state.clips[0].s0 - 0.001;
+  const D = K.total(state.clips);
   rec.start();
   await vid.play();
-  src.start(0, vid.currentTime);
+  startAudioAt(vid.currentTime);
   $('#exStatus').textContent = 'Recording… keep this screen open.';
 
   let lastT = -1, lastMove = performance.now(), stalled = false;
   await new Promise((resolve) => {
     const frame = () => {
+      const r = advancePlayhead(startAudioAt);
       const t = vid.currentTime;
       drawFrame(ectx, ex.width, ex.height, t);
-      $('#exBar').style.width = Math.min(100, (t / state.duration) * 100).toFixed(1) + '%';
-      $('#exStatus').textContent = 'Recording… ' + t.toFixed(0) + ' of ' + Math.ceil(state.duration) + ' seconds';
+      const o = K.srcToOut(state.clips, t);
+      $('#exBar').style.width = Math.min(100, (o / D) * 100).toFixed(1) + '%';
+      $('#exStatus').textContent = 'Recording… ' + o.toFixed(0) + ' of ' + Math.ceil(D) + ' seconds';
       if (t !== lastT) { lastT = t; lastMove = performance.now(); }
       if (performance.now() - lastMove > 8000) { stalled = true; return resolve(); }
-      if (cancelled || vid.ended || t >= state.duration - 0.04) return resolve();
+      if (cancelled || r === 'ended' || vid.ended) return resolve();
       requestAnimationFrame(frame);
     };
     frame();
   });
   document.removeEventListener('visibilitychange', onHide);
   // let the last frames reach the recorder
-  drawFrame(ectx, ex.width, ex.height, Math.max(0, state.duration - 0.05));
+  { const lc = state.clips[state.clips.length - 1]; drawFrame(ectx, ex.width, ex.height, Math.max(lc.s0, lc.s1 - 0.05)); }
   await new Promise((r) => setTimeout(r, 450));
   try { vid.pause(); } catch { /* ok */ }
-  try { src.stop(); } catch { /* ok */ }
+  try { if (src) src.stop(); } catch { /* ok */ }
+  sfxOut = null;
   if (rec.state !== 'inactive') rec.stop();
   await stopped;
   stream.getTracks().forEach((t) => t.stop());
