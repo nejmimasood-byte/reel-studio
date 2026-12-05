@@ -1,3 +1,6 @@
+@font-face { font-family: "Playfair Display"; font-weight: 700; font-style: normal; src: url(fonts/PlayfairDisplay-Bold.ttf) format("truetype"); font-display: block; }
+@font-face { font-family: "Playfair Display"; font-weight: 700; font-style: italic; src: url(fonts/PlayfairDisplay-BoldItalic.ttf) format("truetype"); font-display: block; }
+@font-face { font-family: "Caveat"; font-weight: 700; font-style: normal; src: url(fonts/Caveat-Bold.ttf) format("truetype"); font-display: block; }
 :root {
   --bg: #111114; --card: #1c1c22; --card2: #26262e; --line: #34343f;
   --text: #f4f4f7; --dim: #a8a8b5; --accent: #4f8cff; --yellow: #ffd60a;
@@ -32,7 +35,7 @@ main:has(.edit:not([hidden])) { max-width: none; padding: 0; }
 .btn.big { width: 100%; min-height: 58px; font-size: 19px; border-radius: 14px; }
 .btn.small { min-height: 44px; padding: 0 12px; font-size: 16px; }
 .btn.danger { color: var(--danger); }
-.btn.yellow { background: #3a3200; color: var(--yellow); border-color: #6d5c00; font-family: Georgia, serif; font-style: italic; }
+.btn.yellow { background: #3a3200; color: var(--yellow); border-color: #6d5c00; font-family: "Playfair Display", Georgia, serif; font-style: italic; }
 .ghost { background: transparent; border: 1px solid var(--line); border-radius: 10px; color: var(--dim);
   padding: 0 12px; min-height: 36px; font: inherit; font-size: 14px; }
 
@@ -87,13 +90,13 @@ main:has(.edit:not([hidden])) { max-width: none; padding: 0; }
 .list li.now .tm { color: var(--accent); }
 .list .tm { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; min-width: 42px; }
 .list .tx { flex: 1; font-weight: 700; word-break: break-word; }
-.list .tx .y { color: var(--yellow); font-family: Georgia, "Times New Roman", serif; font-style: italic; }
+.list .tx .y { color: var(--yellow); font-family: "Playfair Display", "Playfair Display", Georgia, serif; font-style: italic; }
 #btnAddFirst { margin: 4px 0 12px; align-self: flex-start; }
 
 .sheet { flex: none; background: var(--card); border-top: 1px solid var(--line); padding: 10px 12px calc(10px + var(--safe-b));
   display: grid; gap: 8px; max-height: 52dvh; overflow-y: auto; }
 .sheet-text { font-weight: 800; font-size: 20px; text-align: center; word-break: break-word; }
-.sheet-text .y { color: var(--yellow); font-family: Georgia, serif; font-style: italic; }
+.sheet-text .y { color: var(--yellow); font-family: "Playfair Display", Georgia, serif; font-style: italic; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; }
 .row .btn { flex: 1; }
 .timing { display: grid; gap: 6px; }
@@ -131,7 +134,7 @@ main:has(.edit:not([hidden])) { max-width: none; padding: 0; }
 .modal .row { margin-top: 12px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .chip { min-height: 48px; padding: 0 16px; font-size: 20px; font-weight: 800; border-radius: 12px; border: 2px solid var(--line); background: var(--card2); color: #fff; }
-.chip.y { color: var(--yellow); font-family: Georgia, serif; font-style: italic; border-color: var(--yellow); background: #3a3200; }
+.chip.y { color: var(--yellow); font-family: "Playfair Display", Georgia, serif; font-style: italic; border-color: var(--yellow); background: #3a3200; }
 .errbox { background: #000; border: 1px solid var(--line); border-radius: 10px; padding: 10px; font: 12px/1.45 ui-monospace, Menlo, monospace;
   white-space: pre-wrap; word-break: break-word; max-height: 40dvh; overflow-y: auto; color: #d8d8e0; margin: 8px 0; }
 .modal.err { border-top: 6px solid var(--danger); }

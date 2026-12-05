@@ -1,7 +1,7 @@
 // Reel Studio service worker: lets the app open without internet after the first visit.
-const CACHE = 'reel-studio-v1';
+const CACHE = 'reel-studio-v2';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'transcribe-worker.js', 'manifest.webmanifest',
-  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
+  'fonts/PlayfairDisplay-Bold.ttf', 'fonts/PlayfairDisplay-BoldItalic.ttf', 'fonts/Caveat-Bold.ttf', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -281,8 +281,16 @@ function persist() {
 }
 
 /* ---------------------------------------------------------------- drawing (preview + export share this) */
-const FONT_BOLD = (s) => `800 ${s}px -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif`;
-const FONT_FANCY = (s) => `italic 700 ${s}px Georgia, "Times New Roman", serif`;
+// Brand fonts (files in /fonts). White = Playfair Display Bold, yellow = Playfair Display Bold Italic.
+const FONT_BOLD = (s) => `700 ${s}px "Playfair Display", Georgia, serif`;
+const FONT_FANCY = (s) => `italic 700 ${s}px "Playfair Display", Georgia, serif`;
+async function loadFonts() {
+  try {
+    await Promise.all([document.fonts.load('700 40px "Playfair Display"'), document.fonts.load('italic 700 40px "Playfair Display"'), document.fonts.load('700 40px "Caveat"')]);
+    log('fonts ready');
+  } catch (e) { log('fonts failed: ' + e.message); }
+}
+loadFonts();
 
 function drawCaption(ctx, w, h, cap) {
   const n = cap.words.length;
@@ -805,6 +813,7 @@ function endExportUi() {
 async function runExport(ctx) {
   if (typeof MediaRecorder === 'undefined') throw new Error('This browser has no video recorder (MediaRecorder).');
   const my = ++exportToken;
+  await loadFonts();
   await keepAwake();
   $('#btnStartExport').hidden = true; $('#btnCancelExport').hidden = false; $('#btnBackEdit').hidden = true;
   $('#exResult').hidden = true; $('#exBarWrap').hidden = false; $('#exBar').style.width = '0%';
